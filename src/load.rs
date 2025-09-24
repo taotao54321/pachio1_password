@@ -21,7 +21,7 @@ impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "password check failed: calc={:#05X}, hold={:#05X}",
+            "invalid check code: calc={:#05X}, hold={:#05X}",
             self.check_calc, self.check_hold
         )
     }

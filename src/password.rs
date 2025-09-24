@@ -19,6 +19,9 @@ impl Password {
     }
 
     /// 等価なパスワードの集合 (自身を含む) を辞書順で列挙する。
+    ///
+    /// NOTE: 末尾の文字の等価性は 8-bit 値との相互変換に基づく。
+    /// 残りの文字の等価性は 6-bit 値との相互変換に基づく。
     pub fn equivalents(&self) -> PasswordEquivalents {
         PasswordEquivalents::new(self.chars)
     }
@@ -68,7 +71,13 @@ pub struct PasswordEquivalents {
 
 impl PasswordEquivalents {
     fn new(chars: [PasswordChar; 16]) -> Self {
-        let chars = chars.map(|ch| ch.equivalents()[0]);
+        let chars: [_; 16] = std::array::from_fn(|i| {
+            if i == 15 {
+                chars[i].equivalents_8bit()[0]
+            } else {
+                chars[i].equivalents_6bit()[0]
+            }
+        });
 
         Self {
             idxs: [0; 16],
@@ -90,7 +99,11 @@ impl Iterator for PasswordEquivalents {
 
         // 末尾からインデックスをインクリメントする。
         for i in (0..16).rev() {
-            let equivs = self.chars[i].equivalents();
+            let equivs = if i == 15 {
+                self.chars[i].equivalents_8bit()
+            } else {
+                self.chars[i].equivalents_6bit()
+            };
             let k = equivs.len() as u8;
 
             self.idxs[i] += 1;
@@ -258,14 +271,15 @@ pub enum PasswordChar {
 }
 
 impl PasswordChar {
+    /// 内部値からパスワード文字を作る。
     pub fn from_u8(b: u8) -> Option<Self> {
         Self::try_from(b).ok()
     }
 
+    /// `char` からパスワード文字を作る。
     pub const fn from_char(ch: char) -> Option<Self> {
         match ch {
             ' ' | '　' => Some(Self::Space),
-
             '0' | '０' => Some(Self::Digit0),
             '1' | '１' => Some(Self::Digit1),
             '2' | '２' => Some(Self::Digit2),
@@ -276,7 +290,6 @@ impl PasswordChar {
             '7' | '７' => Some(Self::Digit7),
             '8' | '８' => Some(Self::Digit8),
             '9' | '９' => Some(Self::Digit9),
-
             'が' => Some(Self::HiraGa),
             'ぎ' => Some(Self::HiraGi),
             'ぐ' => Some(Self::HiraGu),
@@ -302,19 +315,15 @@ impl PasswordChar {
             'ぷ' => Some(Self::HiraPu),
             'ぺ' => Some(Self::HiraPe),
             'ぽ' => Some(Self::HiraPo),
-
             '。' => Some(Self::JaPeriod),
             '「' => Some(Self::JaQuotationOpen),
             '」' => Some(Self::JaQuotationClose),
             '、' => Some(Self::JaComma),
-
             'を' => Some(Self::HiraWo),
-
             'ゃ' => Some(Self::HiraXya),
             'ゅ' => Some(Self::HiraXyu),
             'ょ' => Some(Self::HiraXyo),
             'っ' => Some(Self::HiraXtu),
-
             'あ' => Some(Self::HiraA),
             'い' => Some(Self::HiraI),
             'う' => Some(Self::HiraU),
@@ -360,19 +369,19 @@ impl PasswordChar {
             'ろ' => Some(Self::HiraRo),
             'わ' => Some(Self::HiraWa),
             'ん' => Some(Self::HiraN),
-
             _ => None,
         }
     }
 
-    pub fn to_u8(self) -> u8 {
-        u8::from(self)
+    /// パスワード文字の内部値を返す。
+    pub const fn to_u8(self) -> u8 {
+        self as u8
     }
 
+    /// パスワード文字を `char` に変換する。
     pub const fn to_char(self) -> char {
         match self {
             Self::Space => '　',
-
             Self::Digit0 => '０',
             Self::Digit1 => '１',
             Self::Digit2 => '２',
@@ -383,7 +392,6 @@ impl PasswordChar {
             Self::Digit7 => '７',
             Self::Digit8 => '８',
             Self::Digit9 => '９',
-
             Self::HiraGa => 'が',
             Self::HiraGi => 'ぎ',
             Self::HiraGu => 'ぐ',
@@ -409,19 +417,15 @@ impl PasswordChar {
             Self::HiraPu => 'ぷ',
             Self::HiraPe => 'ぺ',
             Self::HiraPo => 'ぽ',
-
             Self::JaPeriod => '。',
             Self::JaQuotationOpen => '「',
             Self::JaQuotationClose => '」',
             Self::JaComma => '、',
-
             Self::HiraWo => 'を',
-
             Self::HiraXya => 'ゃ',
             Self::HiraXyu => 'ゅ',
             Self::HiraXyo => 'ょ',
             Self::HiraXtu => 'っ',
-
             Self::HiraA => 'あ',
             Self::HiraI => 'い',
             Self::HiraU => 'う',
@@ -569,11 +573,144 @@ impl PasswordChar {
         .into_iter()
     }
 
-    /// 対応する正規のパスワード文字を返す。
-    pub const fn normalize(self) -> Self {
+    /// セーブデータ内の 6-bit 値をパスワード文字にエンコードする。
+    ///
+    /// # Panics
+    ///
+    /// `b6 >= 0x40` の場合、panic する。
+    pub fn encode_6bit(b6: u8) -> Self {
+        assert!(b6 <= 0x3F);
+
+        let inner = match b6 {
+            0x00..=0x03 => b6 + 0xB1,
+            0x04..=0x14 => b6 - 0x04 + 0xB6,
+            0x15..=0x28 => b6 - 0x15 + 0xC9,
+            0x29..=0x33 => b6 - 0x29 + 0x61,
+            0x34..=0x3F => b6 - 0x34 + 0x6E,
+            _ => unreachable!(),
+        };
+
+        Self::from_u8(inner).unwrap()
+    }
+
+    /// パスワード文字をセーブデータ内の 6-bit 値にデコードする。
+    ///
+    /// これは `self.decode_8bit() & 0x3F` と等価である。
+    /// また、正規のパスワード文字の範囲では `encode_6bit()` の逆変換になっている。
+    pub const fn decode_6bit(self) -> u8 {
+        self.decode_8bit() & 0x3F
+    }
+
+    /// セーブデータ内の 8-bit 値 (暗号鍵) をパスワード文字にエンコードする。
+    ///
+    /// これは正規のパスワード文字の範囲では `encode_6bit()` と等価である。
+    pub const fn encode_8bit(b8: u8) -> Option<Self> {
+        match b8 {
+            0x00 => Some(Self::HiraA),
+            0x01 => Some(Self::HiraI),
+            0x02 => Some(Self::HiraU),
+            0x03 => Some(Self::HiraE),
+            0x04 => Some(Self::HiraKa),
+            0x05 => Some(Self::HiraKi),
+            0x06 => Some(Self::HiraKu),
+            0x07 => Some(Self::HiraKe),
+            0x08 => Some(Self::HiraKo),
+            0x09 => Some(Self::HiraSa),
+            0x0A => Some(Self::HiraSi),
+            0x0B => Some(Self::HiraSu),
+            0x0C => Some(Self::HiraSe),
+            0x0D => Some(Self::HiraSo),
+            0x0E => Some(Self::HiraTa),
+            0x0F => Some(Self::HiraTi),
+            0x10 => Some(Self::HiraTu),
+            0x11 => Some(Self::HiraTe),
+            0x12 => Some(Self::HiraTo),
+            0x13 => Some(Self::HiraNa),
+            0x14 => Some(Self::HiraNi),
+            0x15 => Some(Self::HiraNo),
+            0x16 => Some(Self::HiraHa),
+            0x17 => Some(Self::HiraHi),
+            0x18 => Some(Self::HiraHu),
+            0x19 => Some(Self::HiraHe),
+            0x1A => Some(Self::HiraHo),
+            0x1B => Some(Self::HiraMa),
+            0x1C => Some(Self::HiraMi),
+            0x1D => Some(Self::HiraMu),
+            0x1E => Some(Self::HiraMe),
+            0x1F => Some(Self::HiraMo),
+            0x20 => Some(Self::HiraYa),
+            0x21 => Some(Self::HiraYu),
+            0x22 => Some(Self::HiraYo),
+            0x23 => Some(Self::HiraRa),
+            0x24 => Some(Self::HiraRi),
+            0x25 => Some(Self::HiraRu),
+            0x26 => Some(Self::HiraRe),
+            0x27 => Some(Self::HiraRo),
+            0x28 => Some(Self::HiraWa),
+            0x29 => Some(Self::HiraGa),
+            0x2A => Some(Self::HiraGi),
+            0x2B => Some(Self::HiraGu),
+            0x2C => Some(Self::HiraGe),
+            0x2D => Some(Self::HiraGo),
+            0x2E => Some(Self::HiraZa),
+            0x2F => Some(Self::HiraZi),
+            0x30 => Some(Self::HiraZu),
+            0x31 => Some(Self::HiraZe),
+            0x32 => Some(Self::HiraZo),
+            0x33 => Some(Self::HiraDa),
+            0x34 => Some(Self::HiraDe),
+            0x35 => Some(Self::HiraDo),
+            0x36 => Some(Self::HiraBa),
+            0x37 => Some(Self::HiraBi),
+            0x38 => Some(Self::HiraBu),
+            0x39 => Some(Self::HiraBe),
+            0x3A => Some(Self::HiraBo),
+            0x3B => Some(Self::HiraPa),
+            0x3C => Some(Self::HiraPi),
+            0x3D => Some(Self::HiraPu),
+            0x3E => Some(Self::HiraPe),
+            0x3F => Some(Self::HiraPo),
+            0x67 => Some(Self::JaPeriod),
+            0x68 => Some(Self::JaQuotationOpen),
+            0x69 => Some(Self::JaQuotationClose),
+            0x6A => Some(Self::JaComma),
+            0x6C => Some(Self::HiraWo),
+            0x72 => Some(Self::HiraXya),
+            0x73 => Some(Self::HiraXyu),
+            0x74 => Some(Self::HiraXyo),
+            0x75 => Some(Self::HiraXtu),
+            0xE8 => Some(Self::Space),
+            0xF8 => Some(Self::Digit0),
+            0xF9 => Some(Self::Digit1),
+            0xFA => Some(Self::Digit2),
+            0xFB => Some(Self::Digit3),
+            0xFC => Some(Self::Digit4),
+            0xFD => Some(Self::Digit5),
+            0xFE => Some(Self::Digit6),
+            0xFF => Some(Self::Digit7),
+            _ => None,
+        }
+    }
+
+    /// パスワード文字をセーブデータ内の 8-bit 値 (暗号鍵) にデコードする。
+    ///
+    /// これは正規のパスワード文字の範囲では `decode_6bit()` と等価である。
+    pub const fn decode_8bit(self) -> u8 {
+        let inner = self.to_u8();
+
+        match inner {
+            0x00..=0x6D => inner.wrapping_sub(0x38),
+            0x6E..=0xB0 => inner.wrapping_sub(0x3A),
+            0xB1..=0xB5 => inner.wrapping_sub(0xB1),
+            0xB6..=0xC8 => inner.wrapping_sub(0xB2),
+            0xC9.. => inner.wrapping_sub(0xB4),
+        }
+    }
+
+    /// 6-bit 値との相互変換において対応する正規のパスワード文字を返す。
+    pub const fn normalize_6bit(self) -> Self {
         match self {
             Self::Space => Self::HiraWa,
-
             Self::Digit0 => Self::HiraBu,
             Self::Digit1 => Self::HiraBe,
             Self::Digit2 => Self::HiraBo,
@@ -584,45 +721,58 @@ impl PasswordChar {
             Self::Digit7 => Self::HiraPo,
             Self::Digit8 => Self::HiraA,
             Self::Digit9 => Self::HiraI,
-
             Self::HiraDi => Self::HiraDe,
             Self::HiraDu => Self::HiraDo,
-
             Self::JaPeriod => Self::HiraRo,
             Self::JaQuotationOpen => Self::HiraWa,
             Self::JaQuotationClose => Self::HiraGa,
             Self::JaComma => Self::HiraGi,
-
             Self::HiraWo => Self::HiraGe,
-
             Self::HiraXya => Self::HiraZo,
             Self::HiraXyu => Self::HiraDa,
             Self::HiraXyo => Self::HiraDe,
             Self::HiraXtu => Self::HiraDo,
-
             Self::HiraO => Self::HiraKa,
-
             Self::HiraNu => Self::HiraNo,
             Self::HiraNe => Self::HiraHa,
-
             Self::HiraN => Self::HiraGa,
-
             _ => self,
         }
     }
 
-    /// 正規のパスワード文字かどうかを返す。
-    pub fn is_normalized(self) -> bool {
-        self.normalize() == self
+    /// 6-bit 値との相互変換において正規のパスワード文字かどうかを返す。
+    pub fn is_normalized_6bit(self) -> bool {
+        self.normalize_6bit() == self
     }
 
-    /// 等価な文字の集合 (自身を含む) を内部値の昇順で返す。
-    pub const fn equivalents(self) -> &'static [Self] {
+    /// 8-bit 値との相互変換において対応する「正規」のパスワード文字を返す。
+    /// 対応する正規文字が存在しない場合、`self` を返す。
+    pub const fn normalize_8bit(self) -> Self {
+        match self {
+            Self::Digit8 => Self::HiraA,
+            Self::Digit9 => Self::HiraI,
+            Self::HiraDi => Self::HiraDe,
+            Self::HiraDu => Self::HiraDo,
+            Self::HiraO => Self::HiraKa,
+            Self::HiraNu => Self::HiraNo,
+            Self::HiraNe => Self::HiraHa,
+            Self::HiraN => Self::HiraGa,
+            _ => self,
+        }
+    }
+
+    /// 8-bit 値との相互変換において「正規」のパスワード文字であるかどうかを返す。
+    /// 対応する正規文字が存在しない場合も `true` を返す。
+    pub fn is_normalized_8bit(self) -> bool {
+        self.normalize_8bit() == self
+    }
+
+    /// 6-bit 値との相互変換において等価な文字の集合 (自身を含む) を内部値の昇順で返す。
+    pub const fn equivalents_6bit(self) -> &'static [Self] {
         match self {
             Self::Space | Self::JaQuotationOpen | Self::HiraWa => {
                 &[Self::Space, Self::JaQuotationOpen, Self::HiraWa]
             }
-
             Self::Digit0 | Self::HiraBu => &[Self::Digit0, Self::HiraBu],
             Self::Digit1 | Self::HiraBe => &[Self::Digit1, Self::HiraBe],
             Self::Digit2 | Self::HiraBo => &[Self::Digit2, Self::HiraBo],
@@ -633,7 +783,6 @@ impl PasswordChar {
             Self::Digit7 | Self::HiraPo => &[Self::Digit7, Self::HiraPo],
             Self::Digit8 | Self::HiraA => &[Self::Digit8, Self::HiraA],
             Self::Digit9 | Self::HiraI => &[Self::Digit9, Self::HiraI],
-
             Self::HiraGa | Self::JaQuotationClose | Self::HiraN => {
                 &[Self::HiraGa, Self::JaQuotationClose, Self::HiraN]
             }
@@ -655,13 +804,10 @@ impl PasswordChar {
             }
             Self::HiraBa => &[Self::HiraBa],
             Self::HiraBi => &[Self::HiraBi],
-
             Self::JaPeriod | Self::HiraRo => &[Self::JaPeriod, Self::HiraRo],
-
             Self::HiraU => &[Self::HiraU],
             Self::HiraE => &[Self::HiraE],
             Self::HiraO | Self::HiraKa => &[Self::HiraO, Self::HiraKa],
-
             Self::HiraKi => &[Self::HiraKi],
             Self::HiraKu => &[Self::HiraKu],
             Self::HiraKe => &[Self::HiraKe],
@@ -696,6 +842,94 @@ impl PasswordChar {
             Self::HiraRi => &[Self::HiraRi],
             Self::HiraRu => &[Self::HiraRu],
             Self::HiraRe => &[Self::HiraRe],
+        }
+    }
+
+    /// 8-bit 値との相互変換において等価な文字の集合 (自身を含む) を内部値の昇順で返す。
+    pub const fn equivalents_8bit(self) -> &'static [Self] {
+        match self {
+            Self::Space => &[Self::Space],
+            Self::Digit0 => &[Self::Digit0],
+            Self::Digit1 => &[Self::Digit1],
+            Self::Digit2 => &[Self::Digit2],
+            Self::Digit3 => &[Self::Digit3],
+            Self::Digit4 => &[Self::Digit4],
+            Self::Digit5 => &[Self::Digit5],
+            Self::Digit6 => &[Self::Digit6],
+            Self::Digit7 => &[Self::Digit7],
+            Self::Digit8 | Self::HiraA => &[Self::Digit8, Self::HiraA],
+            Self::Digit9 | Self::HiraI => &[Self::Digit9, Self::HiraI],
+            Self::HiraGa | Self::HiraN => &[Self::HiraGa, Self::HiraN],
+            Self::HiraGi => &[Self::HiraGi],
+            Self::HiraGu => &[Self::HiraGu],
+            Self::HiraGe => &[Self::HiraGe],
+            Self::HiraGo => &[Self::HiraGo],
+            Self::HiraZa => &[Self::HiraZa],
+            Self::HiraZi => &[Self::HiraZi],
+            Self::HiraZu => &[Self::HiraZu],
+            Self::HiraZe => &[Self::HiraZe],
+            Self::HiraZo => &[Self::HiraZo],
+            Self::HiraDa => &[Self::HiraDa],
+            Self::HiraDi | Self::HiraDe => &[Self::HiraDi, Self::HiraDe],
+            Self::HiraDu | Self::HiraDo => &[Self::HiraDu, Self::HiraDo],
+            Self::HiraBa => &[Self::HiraBa],
+            Self::HiraBi => &[Self::HiraBi],
+            Self::HiraBu => &[Self::HiraBu],
+            Self::HiraBe => &[Self::HiraBe],
+            Self::HiraBo => &[Self::HiraBo],
+            Self::HiraPa => &[Self::HiraPa],
+            Self::HiraPi => &[Self::HiraPi],
+            Self::HiraPu => &[Self::HiraPu],
+            Self::HiraPe => &[Self::HiraPe],
+            Self::HiraPo => &[Self::HiraPo],
+            Self::JaPeriod => &[Self::JaPeriod],
+            Self::JaQuotationOpen => &[Self::JaQuotationOpen],
+            Self::JaQuotationClose => &[Self::JaQuotationClose],
+            Self::JaComma => &[Self::JaComma],
+            Self::HiraWo => &[Self::HiraWo],
+            Self::HiraXya => &[Self::HiraXya],
+            Self::HiraXyu => &[Self::HiraXyu],
+            Self::HiraXyo => &[Self::HiraXyo],
+            Self::HiraXtu => &[Self::HiraXtu],
+            Self::HiraU => &[Self::HiraU],
+            Self::HiraE => &[Self::HiraE],
+            Self::HiraO | Self::HiraKa => &[Self::HiraO, Self::HiraKa],
+            Self::HiraKi => &[Self::HiraKi],
+            Self::HiraKu => &[Self::HiraKu],
+            Self::HiraKe => &[Self::HiraKe],
+            Self::HiraKo => &[Self::HiraKo],
+            Self::HiraSa => &[Self::HiraSa],
+            Self::HiraSi => &[Self::HiraSi],
+            Self::HiraSu => &[Self::HiraSu],
+            Self::HiraSe => &[Self::HiraSe],
+            Self::HiraSo => &[Self::HiraSo],
+            Self::HiraTa => &[Self::HiraTa],
+            Self::HiraTi => &[Self::HiraTi],
+            Self::HiraTu => &[Self::HiraTu],
+            Self::HiraTe => &[Self::HiraTe],
+            Self::HiraTo => &[Self::HiraTo],
+            Self::HiraNa => &[Self::HiraNa],
+            Self::HiraNi => &[Self::HiraNi],
+            Self::HiraNu | Self::HiraNo => &[Self::HiraNu, Self::HiraNo],
+            Self::HiraNe | Self::HiraHa => &[Self::HiraNe, Self::HiraHa],
+            Self::HiraHi => &[Self::HiraHi],
+            Self::HiraHu => &[Self::HiraHu],
+            Self::HiraHe => &[Self::HiraHe],
+            Self::HiraHo => &[Self::HiraHo],
+            Self::HiraMa => &[Self::HiraMa],
+            Self::HiraMi => &[Self::HiraMi],
+            Self::HiraMu => &[Self::HiraMu],
+            Self::HiraMe => &[Self::HiraMe],
+            Self::HiraMo => &[Self::HiraMo],
+            Self::HiraYa => &[Self::HiraYa],
+            Self::HiraYu => &[Self::HiraYu],
+            Self::HiraYo => &[Self::HiraYo],
+            Self::HiraRa => &[Self::HiraRa],
+            Self::HiraRi => &[Self::HiraRi],
+            Self::HiraRu => &[Self::HiraRu],
+            Self::HiraRe => &[Self::HiraRe],
+            Self::HiraRo => &[Self::HiraRo],
+            Self::HiraWa => &[Self::HiraWa],
         }
     }
 }
@@ -786,151 +1020,241 @@ mod tests {
 
     #[test]
     fn test_password_equivalents() {
-        let password = parse_password("かまととぶりつこみいはあぷろぐれ");
-
-        assert_equal(
-            password.equivalents(),
-            [
-                "おまとと０りつこみ９ね８５。ぐれ",
-                "おまとと０りつこみ９ね８５ろぐれ",
-                "おまとと０りつこみ９ね８ぷ。ぐれ",
-                "おまとと０りつこみ９ね８ぷろぐれ",
-                "おまとと０りつこみ９ねあ５。ぐれ",
-                "おまとと０りつこみ９ねあ５ろぐれ",
-                "おまとと０りつこみ９ねあぷ。ぐれ",
-                "おまとと０りつこみ９ねあぷろぐれ",
-                "おまとと０りつこみ９は８５。ぐれ",
-                "おまとと０りつこみ９は８５ろぐれ",
-                "おまとと０りつこみ９は８ぷ。ぐれ",
-                "おまとと０りつこみ９は８ぷろぐれ",
-                "おまとと０りつこみ９はあ５。ぐれ",
-                "おまとと０りつこみ９はあ５ろぐれ",
-                "おまとと０りつこみ９はあぷ。ぐれ",
-                "おまとと０りつこみ９はあぷろぐれ",
-                "おまとと０りつこみいね８５。ぐれ",
-                "おまとと０りつこみいね８５ろぐれ",
-                "おまとと０りつこみいね８ぷ。ぐれ",
-                "おまとと０りつこみいね８ぷろぐれ",
-                "おまとと０りつこみいねあ５。ぐれ",
-                "おまとと０りつこみいねあ５ろぐれ",
-                "おまとと０りつこみいねあぷ。ぐれ",
-                "おまとと０りつこみいねあぷろぐれ",
-                "おまとと０りつこみいは８５。ぐれ",
-                "おまとと０りつこみいは８５ろぐれ",
-                "おまとと０りつこみいは８ぷ。ぐれ",
-                "おまとと０りつこみいは８ぷろぐれ",
-                "おまとと０りつこみいはあ５。ぐれ",
-                "おまとと０りつこみいはあ５ろぐれ",
-                "おまとと０りつこみいはあぷ。ぐれ",
-                "おまとと０りつこみいはあぷろぐれ",
-                "おまととぶりつこみ９ね８５。ぐれ",
-                "おまととぶりつこみ９ね８５ろぐれ",
-                "おまととぶりつこみ９ね８ぷ。ぐれ",
-                "おまととぶりつこみ９ね８ぷろぐれ",
-                "おまととぶりつこみ９ねあ５。ぐれ",
-                "おまととぶりつこみ９ねあ５ろぐれ",
-                "おまととぶりつこみ９ねあぷ。ぐれ",
-                "おまととぶりつこみ９ねあぷろぐれ",
-                "おまととぶりつこみ９は８５。ぐれ",
-                "おまととぶりつこみ９は８５ろぐれ",
-                "おまととぶりつこみ９は８ぷ。ぐれ",
-                "おまととぶりつこみ９は８ぷろぐれ",
-                "おまととぶりつこみ９はあ５。ぐれ",
-                "おまととぶりつこみ９はあ５ろぐれ",
-                "おまととぶりつこみ９はあぷ。ぐれ",
-                "おまととぶりつこみ９はあぷろぐれ",
-                "おまととぶりつこみいね８５。ぐれ",
-                "おまととぶりつこみいね８５ろぐれ",
-                "おまととぶりつこみいね８ぷ。ぐれ",
-                "おまととぶりつこみいね８ぷろぐれ",
-                "おまととぶりつこみいねあ５。ぐれ",
-                "おまととぶりつこみいねあ５ろぐれ",
-                "おまととぶりつこみいねあぷ。ぐれ",
-                "おまととぶりつこみいねあぷろぐれ",
-                "おまととぶりつこみいは８５。ぐれ",
-                "おまととぶりつこみいは８５ろぐれ",
-                "おまととぶりつこみいは８ぷ。ぐれ",
-                "おまととぶりつこみいは８ぷろぐれ",
-                "おまととぶりつこみいはあ５。ぐれ",
-                "おまととぶりつこみいはあ５ろぐれ",
-                "おまととぶりつこみいはあぷ。ぐれ",
-                "おまととぶりつこみいはあぷろぐれ",
-                "かまとと０りつこみ９ね８５。ぐれ",
-                "かまとと０りつこみ９ね８５ろぐれ",
-                "かまとと０りつこみ９ね８ぷ。ぐれ",
-                "かまとと０りつこみ９ね８ぷろぐれ",
-                "かまとと０りつこみ９ねあ５。ぐれ",
-                "かまとと０りつこみ９ねあ５ろぐれ",
-                "かまとと０りつこみ９ねあぷ。ぐれ",
-                "かまとと０りつこみ９ねあぷろぐれ",
-                "かまとと０りつこみ９は８５。ぐれ",
-                "かまとと０りつこみ９は８５ろぐれ",
-                "かまとと０りつこみ９は８ぷ。ぐれ",
-                "かまとと０りつこみ９は８ぷろぐれ",
-                "かまとと０りつこみ９はあ５。ぐれ",
-                "かまとと０りつこみ９はあ５ろぐれ",
-                "かまとと０りつこみ９はあぷ。ぐれ",
-                "かまとと０りつこみ９はあぷろぐれ",
-                "かまとと０りつこみいね８５。ぐれ",
-                "かまとと０りつこみいね８５ろぐれ",
-                "かまとと０りつこみいね８ぷ。ぐれ",
-                "かまとと０りつこみいね８ぷろぐれ",
-                "かまとと０りつこみいねあ５。ぐれ",
-                "かまとと０りつこみいねあ５ろぐれ",
-                "かまとと０りつこみいねあぷ。ぐれ",
-                "かまとと０りつこみいねあぷろぐれ",
-                "かまとと０りつこみいは８５。ぐれ",
-                "かまとと０りつこみいは８５ろぐれ",
-                "かまとと０りつこみいは８ぷ。ぐれ",
-                "かまとと０りつこみいは８ぷろぐれ",
-                "かまとと０りつこみいはあ５。ぐれ",
-                "かまとと０りつこみいはあ５ろぐれ",
-                "かまとと０りつこみいはあぷ。ぐれ",
-                "かまとと０りつこみいはあぷろぐれ",
-                "かまととぶりつこみ９ね８５。ぐれ",
-                "かまととぶりつこみ９ね８５ろぐれ",
-                "かまととぶりつこみ９ね８ぷ。ぐれ",
-                "かまととぶりつこみ９ね８ぷろぐれ",
-                "かまととぶりつこみ９ねあ５。ぐれ",
-                "かまととぶりつこみ９ねあ５ろぐれ",
-                "かまととぶりつこみ９ねあぷ。ぐれ",
-                "かまととぶりつこみ９ねあぷろぐれ",
-                "かまととぶりつこみ９は８５。ぐれ",
-                "かまととぶりつこみ９は８５ろぐれ",
-                "かまととぶりつこみ９は８ぷ。ぐれ",
-                "かまととぶりつこみ９は８ぷろぐれ",
-                "かまととぶりつこみ９はあ５。ぐれ",
-                "かまととぶりつこみ９はあ５ろぐれ",
-                "かまととぶりつこみ９はあぷ。ぐれ",
-                "かまととぶりつこみ９はあぷろぐれ",
-                "かまととぶりつこみいね８５。ぐれ",
-                "かまととぶりつこみいね８５ろぐれ",
-                "かまととぶりつこみいね８ぷ。ぐれ",
-                "かまととぶりつこみいね８ぷろぐれ",
-                "かまととぶりつこみいねあ５。ぐれ",
-                "かまととぶりつこみいねあ５ろぐれ",
-                "かまととぶりつこみいねあぷ。ぐれ",
-                "かまととぶりつこみいねあぷろぐれ",
-                "かまととぶりつこみいは８５。ぐれ",
-                "かまととぶりつこみいは８５ろぐれ",
-                "かまととぶりつこみいは８ぷ。ぐれ",
-                "かまととぶりつこみいは８ぷろぐれ",
-                "かまととぶりつこみいはあ５。ぐれ",
-                "かまととぶりつこみいはあ５ろぐれ",
-                "かまととぶりつこみいはあぷ。ぐれ",
-                "かまととぶりつこみいはあぷろぐれ",
-            ]
-            .iter()
-            .map(parse_password),
-        );
+        {
+            let password = parse_password("うううううううううううううううわ");
+            assert_equal(
+                password.equivalents(),
+                ["うううううううううううううううわ"]
+                    .iter()
+                    .map(parse_password),
+            );
+        }
+        {
+            let password = parse_password("ううううううううううううううがん");
+            assert_equal(
+                password.equivalents(),
+                [
+                    "ううううううううううううううがが",
+                    "ううううううううううううううがん",
+                    "うううううううううううううう」が",
+                    "うううううううううううううう」ん",
+                    "ううううううううううううううんが",
+                    "ううううううううううううううんん",
+                ]
+                .iter()
+                .map(parse_password),
+            );
+        }
+        {
+            let password = parse_password("かまととぶりつこみいはあぷろぐれ");
+            assert_equal(
+                password.equivalents(),
+                [
+                    "おまとと０りつこみ９ね８５。ぐれ",
+                    "おまとと０りつこみ９ね８５ろぐれ",
+                    "おまとと０りつこみ９ね８ぷ。ぐれ",
+                    "おまとと０りつこみ９ね８ぷろぐれ",
+                    "おまとと０りつこみ９ねあ５。ぐれ",
+                    "おまとと０りつこみ９ねあ５ろぐれ",
+                    "おまとと０りつこみ９ねあぷ。ぐれ",
+                    "おまとと０りつこみ９ねあぷろぐれ",
+                    "おまとと０りつこみ９は８５。ぐれ",
+                    "おまとと０りつこみ９は８５ろぐれ",
+                    "おまとと０りつこみ９は８ぷ。ぐれ",
+                    "おまとと０りつこみ９は８ぷろぐれ",
+                    "おまとと０りつこみ９はあ５。ぐれ",
+                    "おまとと０りつこみ９はあ５ろぐれ",
+                    "おまとと０りつこみ９はあぷ。ぐれ",
+                    "おまとと０りつこみ９はあぷろぐれ",
+                    "おまとと０りつこみいね８５。ぐれ",
+                    "おまとと０りつこみいね８５ろぐれ",
+                    "おまとと０りつこみいね８ぷ。ぐれ",
+                    "おまとと０りつこみいね８ぷろぐれ",
+                    "おまとと０りつこみいねあ５。ぐれ",
+                    "おまとと０りつこみいねあ５ろぐれ",
+                    "おまとと０りつこみいねあぷ。ぐれ",
+                    "おまとと０りつこみいねあぷろぐれ",
+                    "おまとと０りつこみいは８５。ぐれ",
+                    "おまとと０りつこみいは８５ろぐれ",
+                    "おまとと０りつこみいは８ぷ。ぐれ",
+                    "おまとと０りつこみいは８ぷろぐれ",
+                    "おまとと０りつこみいはあ５。ぐれ",
+                    "おまとと０りつこみいはあ５ろぐれ",
+                    "おまとと０りつこみいはあぷ。ぐれ",
+                    "おまとと０りつこみいはあぷろぐれ",
+                    "おまととぶりつこみ９ね８５。ぐれ",
+                    "おまととぶりつこみ９ね８５ろぐれ",
+                    "おまととぶりつこみ９ね８ぷ。ぐれ",
+                    "おまととぶりつこみ９ね８ぷろぐれ",
+                    "おまととぶりつこみ９ねあ５。ぐれ",
+                    "おまととぶりつこみ９ねあ５ろぐれ",
+                    "おまととぶりつこみ９ねあぷ。ぐれ",
+                    "おまととぶりつこみ９ねあぷろぐれ",
+                    "おまととぶりつこみ９は８５。ぐれ",
+                    "おまととぶりつこみ９は８５ろぐれ",
+                    "おまととぶりつこみ９は８ぷ。ぐれ",
+                    "おまととぶりつこみ９は８ぷろぐれ",
+                    "おまととぶりつこみ９はあ５。ぐれ",
+                    "おまととぶりつこみ９はあ５ろぐれ",
+                    "おまととぶりつこみ９はあぷ。ぐれ",
+                    "おまととぶりつこみ９はあぷろぐれ",
+                    "おまととぶりつこみいね８５。ぐれ",
+                    "おまととぶりつこみいね８５ろぐれ",
+                    "おまととぶりつこみいね８ぷ。ぐれ",
+                    "おまととぶりつこみいね８ぷろぐれ",
+                    "おまととぶりつこみいねあ５。ぐれ",
+                    "おまととぶりつこみいねあ５ろぐれ",
+                    "おまととぶりつこみいねあぷ。ぐれ",
+                    "おまととぶりつこみいねあぷろぐれ",
+                    "おまととぶりつこみいは８５。ぐれ",
+                    "おまととぶりつこみいは８５ろぐれ",
+                    "おまととぶりつこみいは８ぷ。ぐれ",
+                    "おまととぶりつこみいは８ぷろぐれ",
+                    "おまととぶりつこみいはあ５。ぐれ",
+                    "おまととぶりつこみいはあ５ろぐれ",
+                    "おまととぶりつこみいはあぷ。ぐれ",
+                    "おまととぶりつこみいはあぷろぐれ",
+                    "かまとと０りつこみ９ね８５。ぐれ",
+                    "かまとと０りつこみ９ね８５ろぐれ",
+                    "かまとと０りつこみ９ね８ぷ。ぐれ",
+                    "かまとと０りつこみ９ね８ぷろぐれ",
+                    "かまとと０りつこみ９ねあ５。ぐれ",
+                    "かまとと０りつこみ９ねあ５ろぐれ",
+                    "かまとと０りつこみ９ねあぷ。ぐれ",
+                    "かまとと０りつこみ９ねあぷろぐれ",
+                    "かまとと０りつこみ９は８５。ぐれ",
+                    "かまとと０りつこみ９は８５ろぐれ",
+                    "かまとと０りつこみ９は８ぷ。ぐれ",
+                    "かまとと０りつこみ９は８ぷろぐれ",
+                    "かまとと０りつこみ９はあ５。ぐれ",
+                    "かまとと０りつこみ９はあ５ろぐれ",
+                    "かまとと０りつこみ９はあぷ。ぐれ",
+                    "かまとと０りつこみ９はあぷろぐれ",
+                    "かまとと０りつこみいね８５。ぐれ",
+                    "かまとと０りつこみいね８５ろぐれ",
+                    "かまとと０りつこみいね８ぷ。ぐれ",
+                    "かまとと０りつこみいね８ぷろぐれ",
+                    "かまとと０りつこみいねあ５。ぐれ",
+                    "かまとと０りつこみいねあ５ろぐれ",
+                    "かまとと０りつこみいねあぷ。ぐれ",
+                    "かまとと０りつこみいねあぷろぐれ",
+                    "かまとと０りつこみいは８５。ぐれ",
+                    "かまとと０りつこみいは８５ろぐれ",
+                    "かまとと０りつこみいは８ぷ。ぐれ",
+                    "かまとと０りつこみいは８ぷろぐれ",
+                    "かまとと０りつこみいはあ５。ぐれ",
+                    "かまとと０りつこみいはあ５ろぐれ",
+                    "かまとと０りつこみいはあぷ。ぐれ",
+                    "かまとと０りつこみいはあぷろぐれ",
+                    "かまととぶりつこみ９ね８５。ぐれ",
+                    "かまととぶりつこみ９ね８５ろぐれ",
+                    "かまととぶりつこみ９ね８ぷ。ぐれ",
+                    "かまととぶりつこみ９ね８ぷろぐれ",
+                    "かまととぶりつこみ９ねあ５。ぐれ",
+                    "かまととぶりつこみ９ねあ５ろぐれ",
+                    "かまととぶりつこみ９ねあぷ。ぐれ",
+                    "かまととぶりつこみ９ねあぷろぐれ",
+                    "かまととぶりつこみ９は８５。ぐれ",
+                    "かまととぶりつこみ９は８５ろぐれ",
+                    "かまととぶりつこみ９は８ぷ。ぐれ",
+                    "かまととぶりつこみ９は８ぷろぐれ",
+                    "かまととぶりつこみ９はあ５。ぐれ",
+                    "かまととぶりつこみ９はあ５ろぐれ",
+                    "かまととぶりつこみ９はあぷ。ぐれ",
+                    "かまととぶりつこみ９はあぷろぐれ",
+                    "かまととぶりつこみいね８５。ぐれ",
+                    "かまととぶりつこみいね８５ろぐれ",
+                    "かまととぶりつこみいね８ぷ。ぐれ",
+                    "かまととぶりつこみいね８ぷろぐれ",
+                    "かまととぶりつこみいねあ５。ぐれ",
+                    "かまととぶりつこみいねあ５ろぐれ",
+                    "かまととぶりつこみいねあぷ。ぐれ",
+                    "かまととぶりつこみいねあぷろぐれ",
+                    "かまととぶりつこみいは８５。ぐれ",
+                    "かまととぶりつこみいは８５ろぐれ",
+                    "かまととぶりつこみいは８ぷ。ぐれ",
+                    "かまととぶりつこみいは８ぷろぐれ",
+                    "かまととぶりつこみいはあ５。ぐれ",
+                    "かまととぶりつこみいはあ５ろぐれ",
+                    "かまととぶりつこみいはあぷ。ぐれ",
+                    "かまととぶりつこみいはあぷろぐれ",
+                ]
+                .iter()
+                .map(parse_password),
+            );
+        }
     }
 
     #[test]
-    fn test_char_equivalents() {
+    fn test_char_codec_6bit() {
+        // * 6-bit 値から文字へのエンコードは単射である。
+        // * 全てのエンコード結果は正規のパスワード文字である。
+
+        for b6 in 0..=0x3F {
+            let ch = PasswordChar::encode_6bit(b6);
+            assert_eq!(ch.decode_6bit(), b6);
+            assert!(ch.is_normalized_6bit());
+        }
+    }
+
+    #[test]
+    fn test_char_codec_8bit() {
+        // * 8-bit 値から文字へのエンコードは(存在すれば)単射である。
+        // * 全てのエンコード結果は「正規」のパスワード文字である。
+
+        for b8 in 0..=0xFF {
+            if let Some(ch) = PasswordChar::encode_8bit(b8) {
+                assert_eq!(ch.decode_8bit(), b8);
+                assert!(ch.is_normalized_8bit());
+            }
+        }
+    }
+
+    #[test]
+    fn test_normalize_6bit() {
+        // normalize_6bit() が正しく正規の文字を返すことを確認。
+        // (もう 1 回 normalize_6bit() しても結果が変わらなければOK)
+
         for ch in PasswordChar::iter() {
-            let norm = ch.normalize();
-            let equivs = ch.equivalents();
-            assert_eq!(norm.normalize(), norm);
+            let norm = ch.normalize_6bit();
+            assert_eq!(norm.normalize_6bit(), norm);
+        }
+    }
+
+    #[test]
+    fn test_normalize_8bit() {
+        // normalize_8bit() が正しく正規の文字を返すことを確認。
+        // (もう 1 回 normalize_8bit() しても結果が変わらなければOK)
+
+        for ch in PasswordChar::iter() {
+            let norm = ch.normalize_8bit();
+            assert_eq!(norm.normalize_8bit(), norm);
+        }
+    }
+
+    #[test]
+    fn test_char_equivalents_6bit() {
+        // 6-bit 値との相互変換において等価な文字同士は同じ 6-bit 値にデコードされ、
+        // かつ同じ集合に属する。
+
+        for ch in PasswordChar::iter() {
+            let norm = ch.normalize_6bit();
+            let equivs = ch.equivalents_6bit();
+            assert_eq!(ch.decode_6bit(), norm.decode_6bit());
+            assert!(equivs.contains(&ch));
+            assert!(equivs.contains(&norm));
+        }
+    }
+
+    #[test]
+    fn test_char_equivalents_8bit() {
+        // 8-bit 値との相互変換において等価な文字同士は同じ 8-bit 値にデコードされ、
+        // かつ同じ集合に属する。
+
+        for ch in PasswordChar::iter() {
+            let norm = ch.normalize_8bit();
+            let equivs = ch.equivalents_8bit();
+            assert_eq!(ch.decode_8bit(), norm.decode_8bit());
             assert!(equivs.contains(&ch));
             assert!(equivs.contains(&norm));
         }

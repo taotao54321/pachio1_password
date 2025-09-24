@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::bounded::impl_bounded_uint;
+use crate::password::PasswordChar;
 
 /// パスワードに記録されるゲーム状態 (暗号鍵を含む)。
 ///
@@ -33,7 +34,18 @@ pub struct GameState {
     /// 残機 (3-bit, プレイ中の自機を含まない)。
     pub life: Life,
 
-    /// 暗号鍵 (6-bit)。
+    /// 暗号鍵。
+    ///
+    /// 8-bit だが、値に制限がある。有効値は以下の通り:
+    ///
+    /// * `0x00..=0x3F`
+    /// * `0x67..=0x6A`
+    /// * `0x6C`
+    /// * `0x72..=0x75`
+    /// * `0xE8`
+    /// * `0xF8..=0xFF`
+    ///
+    /// なお、正規パスワードの場合は 6-bit に収まる。
     pub key: Key,
 }
 
@@ -110,7 +122,66 @@ impl_bounded_uint!(Life, u8, 7);
 #[serde(try_from = "u8", into = "u8")]
 pub struct Key(u8);
 
-impl_bounded_uint!(Key, u8, 0x3F);
+impl Key {
+    /// 値 0 を返す。
+    pub const fn zero() -> Self {
+        Self(0)
+    }
+
+    /// 内部値から値を作る。
+    pub const fn new(inner: u8) -> Option<Self> {
+        if Self::_inner_is_valid(inner) {
+            Some(unsafe { Self::new_unchecked(inner) })
+        } else {
+            None
+        }
+    }
+
+    /// 内部値から値を作る。
+    ///
+    /// # Safety
+    ///
+    /// `inner` は有効値でなければならない。
+    pub const unsafe fn new_unchecked(inner: u8) -> Self {
+        unsafe { std::hint::assert_unchecked(Self::_inner_is_valid(inner)) }
+
+        Self(inner)
+    }
+
+    const fn _inner_is_valid(inner: u8) -> bool {
+        PasswordChar::encode_8bit(inner).is_some()
+    }
+
+    /// 内部値を返す。
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl TryFrom<u8> for Key {
+    type Error = KeyError;
+
+    fn try_from(inner: u8) -> Result<Self, Self::Error> {
+        Self::new(inner).ok_or(KeyError(inner))
+    }
+}
+
+impl From<Key> for u8 {
+    fn from(key: Key) -> Self {
+        key.get()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeyError(u8);
+
+impl std::fmt::Display for KeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid key: {:#04X}", self.0)
+    }
+}
+
+impl std::error::Error for KeyError {}
 
 /// 6 桁 packed BCD (リトルエンディアン)。
 ///

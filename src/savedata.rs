@@ -126,7 +126,8 @@ impl std::fmt::Debug for Savedata8 {
 
 /// 6-bit 形式セーブデータ。
 ///
-/// 各バイトは 6-bit 値で、上位 2-bit は 0。
+/// NOTE: 各バイトは基本的に 6-bit 値だが、末尾バイト(暗号鍵)のみ 8-bit。
+/// (正規でないパスワード文字がある場合のみ問題になる)
 pub(crate) struct Savedata6 {
     bytes: [u8; 16],
 }
@@ -138,41 +139,29 @@ impl Savedata6 {
     }
 
     pub fn from_password(password: &Password) -> Self {
-        let bytes = password.chars().map(Self::char_to_byte);
+        let chars = password.chars();
+
+        let bytes: [_; 16] = std::array::from_fn(|i| {
+            if i == 15 {
+                chars[i].decode_8bit()
+            } else {
+                chars[i].decode_6bit()
+            }
+        });
 
         Self { bytes }
     }
 
     pub fn to_password(&self) -> Password {
-        let chars = self.bytes.map(Self::byte_to_char);
+        let chars: [_; 16] = std::array::from_fn(|i| {
+            if i == 15 {
+                PasswordChar::encode_8bit(self.bytes[i]).unwrap()
+            } else {
+                PasswordChar::encode_6bit(self.bytes[i])
+            }
+        });
 
         Password::new(chars)
-    }
-
-    fn byte_to_char(b: u8) -> PasswordChar {
-        let ch = match b {
-            0x00..=0x03 => b + 0xB1,
-            0x04..=0x14 => b - 0x04 + 0xB6,
-            0x15..=0x28 => b - 0x15 + 0xC9,
-            0x29..=0x33 => b - 0x29 + 0x61,
-            0x34..=0x3F => b - 0x34 + 0x6E,
-            _ => unreachable!(),
-        };
-
-        PasswordChar::try_from(ch).unwrap()
-    }
-
-    fn char_to_byte(ch: PasswordChar) -> u8 {
-        let ch = ch.to_u8();
-
-        let b = match ch {
-            0x00..=0x6D => ch.wrapping_sub(0x38),
-            0x6E..=0xB0 => ch.wrapping_sub(0x3A),
-            0xB1..=0xB5 => ch.wrapping_sub(0xB1),
-            0xB6..=0xC8 => ch.wrapping_sub(0xB2),
-            0xC9.. => ch.wrapping_sub(0xB4),
-        };
-        b & 0x3F
     }
 
     pub fn from_savedata8(save8: &Savedata8) -> Self {
@@ -244,7 +233,8 @@ impl Savedata6 {
             ],
         ];
 
-        let xor_array = &TABLE[usize::from(bytes[15] & 3)];
+        let key = bytes[15];
+        let xor_array = &TABLE[usize::from(key & 3)];
 
         for (b, &xor) in bytes[..15].iter_mut().zip(xor_array) {
             *b = (*b ^ xor) & 0x3F;
@@ -344,51 +334,5 @@ impl std::fmt::Debug for DebugBytes {
         f.write_str("]")?;
 
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_codec() {
-        // * バイト 0..=0x3F とそれをエンコードした文字は一対一対応している。
-        // * 全てのエンコード結果は正規のパスワード文字である。
-
-        let mut chs: Vec<_> = (0..=0x3F).map(Savedata6::byte_to_char).collect();
-        chs.sort_unstable();
-        chs.dedup();
-
-        assert_eq!(chs.len(), 0x40);
-        assert!(chs.iter().copied().all(PasswordChar::is_normalized));
-    }
-
-    #[test]
-    fn test_decode() {
-        // * 全てのパスワード文字をデコードしたとき、バイト 0..=0x3F の全てが現れる。
-        // * 等価な文字同士ではデコード結果が等しい。
-
-        let mut bs: Vec<_> = PasswordChar::iter().map(Savedata6::char_to_byte).collect();
-        bs.sort_unstable();
-        bs.dedup();
-
-        assert_eq!(bs.len(), 0x40);
-
-        for ch in PasswordChar::iter() {
-            let b = Savedata6::char_to_byte(ch);
-            assert!(ch
-                .equivalents()
-                .iter()
-                .all(|&equiv| Savedata6::char_to_byte(equiv) == b));
-        }
-    }
-
-    #[test]
-    fn test_codec_roundtrip() {
-        for b in 0..=0x3F {
-            let ch = Savedata6::byte_to_char(b);
-            assert_eq!(Savedata6::char_to_byte(ch), b);
-        }
     }
 }
