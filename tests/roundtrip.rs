@@ -35,7 +35,7 @@ fn roundtrip() {
 
     for (password, state) in cases {
         let password: Password = password.parse().unwrap();
-        assert_eq!(save_to_password(&state), password);
+        assert_eq!(save_to_password(state), password);
         assert_eq!(load_from_password(&password).unwrap(), *state);
     }
 }
