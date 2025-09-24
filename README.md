@@ -11,4 +11,7 @@ cargo run --example=save -- state.json
 
 # enumerate cheat passwords
 cargo run --example=cheat --
+
+# enumerate shortest passwords
+cargo run --example=shortest --
 ```
