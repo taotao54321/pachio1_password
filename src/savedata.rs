@@ -94,7 +94,7 @@ impl Savedata8 {
             check ^= u16::from(b);
             check <<= 1;
             if check & (1 << 8) == 0 {
-                check ^= 0x79
+                check ^= 0x79;
             }
         }
 
