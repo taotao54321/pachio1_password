@@ -7,19 +7,23 @@ use pachio1_password::*;
 
 fn main() -> anyhow::Result<()> {
     let mut state = GameState::zero();
+    let mut count = 0;
 
-    for key in 0..=0x3F {
-        state.key = Key::new(key).unwrap();
+    for key in Key::iter() {
+        state.key = key;
         let password = save_to_password(&state);
 
-        println!("[key={key:#04X}, password=\"{password}\"]");
+        println!("[key={:#04X}, password=\"{password}\"]", key.get());
 
         for pw in password.equivalents() {
             println!("{pw}");
+            count += 1;
         }
 
         println!();
     }
+
+    eprintln!("count: {count}");
 
     Ok(())
 }
